@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>外包员工不能吃零食</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#0d0f14;overflow:hidden}
+  canvas{display:block;position:fixed;top:0;left:0;width:100vw;height:100vh;touch-action:none;-webkit-user-select:none;user-select:none}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+'use strict';
+/* ================= 国际化 ================= */
+const I18N = {
+  zh: {
+    docTitle: '外包员工不能吃零食',
+    title: '外包员工不能吃零食',
+    subtitle: 'NO SNACKS FOR OUTSOURCED STAFF',
+    quote1: '"What bad luck... breathing the same air',
+    quote2: 'as an outsourced employee."',
+    outName: '外包员工', regName: '正编员工',
+    howTo: '— 操作指引 —',
+    pcLabel: 'PC', touchLabel: '手机',
+    moveTxt: '移动',
+    enterTxt: '开始 / 确认 / 重开',
+    touchTxt: '拖动屏幕 移动 · 点击屏幕 确认',
+    goalTxt: '目标：绕开正编员工的视线，偷拿茶水区的零食！',
+    firedWarn: '被发现 = You\'re fired !',
+    startTouch: '点击屏幕 开始游戏',
+    startPc: '按 Enter 或点击屏幕 开始游戏',
+    levelLabel: l => `第 ${l} 关`,
+    hudGoal: '去茶水区拿零食，别被正编看见！',
+    pantry: '茶水区',
+    guardTag: '正编', playerTag: '外包',
+    dragHint: '拖动',
+    winTitle: '拿到了零食！',
+    winSub: '下一关正编员工会更多，祝你好运。',
+    firedTitle: "You're fired.",
+    firedSub: '被正编员工发现了，游戏结束。',
+    nextHint: '按 Enter 或点击屏幕 进入下一关',
+    retryHint: '按 Enter 或点击屏幕 重新开始'
+  },
+  en: {
+    docTitle: 'No Snacks for Outsourced Staff',
+    title: 'No Snacks for Outsourced Staff',
+    subtitle: 'OFFICE STEALTH GAME',
+    quote1: '"What bad luck... breathing the same air',
+    quote2: 'as an outsourced employee."',
+    outName: 'Outsourced', regName: 'Regular Staff',
+    howTo: '— How to Play —',
+    pcLabel: 'PC', touchLabel: 'Touch',
+    moveTxt: 'Move',
+    enterTxt: 'Start / Confirm / Retry',
+    touchTxt: 'Drag to move · Tap to confirm',
+    goalTxt: 'Goal: Dodge staff vision and grab a pantry snack!',
+    firedWarn: 'Spotted = You\'re fired!',
+    startTouch: 'Tap to Start',
+    startPc: 'Press Enter or click to start',
+    levelLabel: l => `Level ${l}`,
+    hudGoal: 'Get the pantry snack. Don\'t get spotted!',
+    pantry: 'Pantry',
+    guardTag: 'REG', playerTag: 'OUT',
+    dragHint: 'Drag',
+    winTitle: 'Snack Acquired!',
+    winSub: 'More regular staff next level. Good luck!',
+    firedTitle: "You're fired.",
+    firedSub: 'Spotted by regular staff. Game over.',
+    nextHint: 'Press Enter or tap for the next level',
+    retryHint: 'Press Enter or tap to restart'
+  }
+};
+const langParam = new URLSearchParams(location.search).get('lang');
+const UA_LANG = (navigator.languages && navigator.languages[0]) ||
+                navigator.language || navigator.userAgent || '';
+const LANG = (langParam === 'zh' || langParam === 'en')
+  ? langParam
+  : (/^zh([-_]|$)/i.test(UA_LANG) ? 'zh' : 'en');
+const T = I18N[LANG];
+document.documentElement.lang = LANG === 'zh' ? 'zh-CN' : 'en';
+document.title = T.docTitle;
+
+const cvs = document.getElementById('game'), ctx = cvs.getContext('2d');
+let W = 0, H = 0;
+function resize(){
+  const d = Math.min(window.devicePixelRatio || 1, 3);   // 兼容 2K/3x 高分屏
+  W = innerWidth; H = innerHeight;
+  cvs.style.width = W + 'px'; cvs.style.height = H + 'px';
+  cvs.width = W * d; cvs.height = H * d;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener('resize', resize);
+addEventListener('orientationchange', () => setTimeout(resize, 100));
+resize();
+
+const IS_TOUCH = ('ontouchstart' in window) ||
+  (window.matchMedia && matchMedia('(pointer: coarse)').matches);
+const PR = 0.3, SPEED = 4.2, VRANGE = 4.6, VHALF = 0.62;
+const FONT = '"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
+let COLS = 21, ROWS = 13;
+let state = 'intro', level = 1, t = 0;
+let grid = [], guards = [];
+let player = {x:1.5, y:12.5, dir:-1.5708};
+let snack = {x:19.5, y:1.5};
+let joy = null;
+
+/* ================= 地图生成 ================= */
+// 格子尺寸随分辨率自适应：横屏按宽/70 格，竖屏按宽/36 格
+function pickDims(){
+  COLS = H > W ? Math.max(10, Math.min(14, Math.round(W/36)))
+               : Math.max(15, Math.min(30, Math.round(W/70)));
+  const rows = Math.round((H-50)/(W/COLS));
+  ROWS = Math.max(10, Math.min(28, rows));
+}
+function reachable(){
+  const sx = 1, sy = ROWS-2, tx = COLS-2, ty = 1;
+  const seen = Array.from({length:ROWS}, () => Array(COLS).fill(false));
+  const q = [[sx, sy]]; seen[sy][sx] = true;
+  while(q.length){
+    const [x, y] = q.pop();
+    if(x === tx && y === ty) return true;
+    for(const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+      const nx = x+dx, ny = y+dy;
+      if(nx<0 || ny<0 || nx>=COLS || ny>=ROWS || seen[ny][nx] || grid[ny][nx]) continue;
+      seen[ny][nx] = true; q.push([nx, ny]);
+    }
+  }
+  return false;
+}
+function gen(){
+  pickDims();
+  do{
+    grid = Array.from({length:ROWS}, (_, r) =>
+      Array.from({length:COLS}, (_, c) => (r===0 || c===0 || r===ROWS-1 || c===COLS-1) ? 1 : 0));
+    const n = Math.round(COLS*ROWS/34) + Math.min(level, 4);
+    for(let i=0; i<n; i++){
+      const w = 1 + (Math.random()*3|0), h = 1 + (Math.random()*2|0);
+      const x = 1 + (Math.random()*(COLS-2-w)|0), y = 1 + (Math.random()*(ROWS-2-h)|0);
+      for(let r=y; r<y+h; r++) for(let c=x; c<x+w; c++){
+        if(c < 5 && r > ROWS-6) continue;      // 出生区
+        if(c >= COLS-4 && r < 4) continue;     // 茶水区
+        grid[r][c] = 1;
+      }
+    }
+  }while(!reachable());
+  player = {x:1.5, y:ROWS-1.5, dir:-1.5708};
+  snack  = {x:COLS-1.5, y:1.5};
+  guards = [];
+  const gn = Math.min(2 + level, 7);
+  let tries = 0;
+  while(guards.length < gn && tries++ < 600){
+    const c = 2 + (Math.random()*(COLS-4)|0), r = 2 + (Math.random()*(ROWS-4)|0);
+    if(grid[r][c]) continue;
+    if(c >= COLS-4 && r < 4) continue;
+    const x = c + 0.5, y = r + 0.5;
+    if(Math.hypot(x-player.x, y-player.y) < 6) continue;
+    if(guards.some(g => Math.hypot(g.x-x, g.y-y) < 2.5)) continue;
+    guards.push({
+      x, y,
+      ang: Math.random()*6.283,
+      sweep: Math.random() < 0.5,
+      base: Math.random()*6.283,
+      sp: (0.4 + Math.random()*0.5) * (Math.random() < 0.5 ? -1 : 1),
+      ph: Math.random()*6.283
+    });
+  }
+}
+// 每个工位格子的装饰类型（按坐标哈希，稳定不闪烁）
+function decor(r, c){
+  const h = (r*31 + c*17 + r*c) % 12;
+  if(h < 7) return {t:'desk', o:(r*3 + c) % 4};
+  if(h < 9) return {t:'cab'};
+  if(h < 11) return {t:'plant'};
+  return {t:'desk', o:(r + c) % 4};
+}
+
+/* ================= 输入 ================= */
+const keys = {};
+addEventListener('keydown', e => {
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  keys[e.key] = true;
+  if(e.key === 'Enter' || e.key === ' ') confirm();
+});
+addEventListener('keyup', e => keys[e.key] = false);
+
+let downPos = null, downTime = 0;
+cvs.addEventListener('pointerdown', e => {
+  downPos = {x:e.clientX, y:e.clientY}; downTime = performance.now();
+  if(state === 'play') joy = {sx:e.clientX, sy:e.clientY, dx:0, dy:0};
+});
+cvs.addEventListener('pointermove', e => {
+  if(!joy) return;
+  joy.dx = e.clientX - joy.sx; joy.dy = e.clientY - joy.sy;
+  const m = Math.hypot(joy.dx, joy.dy), max = 46;
+  if(m > max){ joy.dx *= max/m; joy.dy *= max/m; }
+});
+cvs.addEventListener('pointerup', e => {
+  if(downPos && performance.now()-downTime < 300 &&
+     Math.hypot(e.clientX-downPos.x, e.clientY-downPos.y) < 15) confirm();
+  downPos = null; joy = null;
+});
+cvs.addEventListener('pointercancel', () => { downPos = null; joy = null; });
+
+function confirm(){
+  if(state === 'intro'){ gen(); state = 'play'; }
+  else if(state === 'fired'){ level = 1; gen(); state = 'play'; }
+  else if(state === 'win'){ level++; gen(); state = 'play'; }
+}
+
+/* ================= 逻辑 ================= */
+function hit(x, y){
+  for(const [ox, oy] of [[-PR,-PR],[PR,-PR],[-PR,PR],[PR,PR]]){
+    const c = Math.floor(x+ox), r = Math.floor(y+oy);
+    if(c<0 || r<0 || c>=COLS || r>=ROWS || grid[r][c]) return true;
+  }
+  return false;
+}
+function los(x0, y0, x1, y1){
+  const d = Math.hypot(x1-x0, y1-y0), steps = Math.ceil(d/0.15);
+  for(let i=1; i<steps; i++){
+    const x = x0+(x1-x0)*i/steps, y = y0+(y1-y0)*i/steps;
+    if(grid[Math.floor(y)] && grid[Math.floor(y)][Math.floor(x)]) return false;
+  }
+  return true;
+}
+function update(dt){
+  if(state !== 'play') return;
+  t += dt;
+  let mx = (keys.ArrowRight?1:0) - (keys.ArrowLeft?1:0);
+  let my = (keys.ArrowDown?1:0) - (keys.ArrowUp?1:0);
+  if(joy && (joy.dx || joy.dy)){ mx = joy.dx/46; my = joy.dy/46; }
+  const m = Math.hypot(mx, my);
+  if(m > 0.01) player.dir = Math.atan2(my, mx);
+  if(m > 1){ mx /= m; my /= m; }
+  const nx = player.x + mx*SPEED*dt, ny = player.y + my*SPEED*dt;
+  if(!hit(nx, player.y)) player.x = nx;
+  if(!hit(player.x, ny)) player.y = ny;
+
+  for(const g of guards){
+    if(g.sweep) g.ang = g.base + Math.sin(t*g.sp*2 + g.ph) * 1.1;
+    else g.ang += g.sp * dt;
+    const dx = player.x-g.x, dy = player.y-g.y, d = Math.hypot(dx, dy);
+    if(d > VRANGE) continue;
+    let da = Math.atan2(dy, dx) - g.ang;
+    da = Math.atan2(Math.sin(da), Math.cos(da));
+    if(Math.abs(da) > VHALF) continue;
+    if(los(g.x, g.y, player.x, player.y)){ state = 'fired'; return; }
+  }
+  if(Math.hypot(player.x-snack.x, player.y-snack.y) < 0.55) state = 'win';
+}
+
+/* ================= 基础绘制工具 ================= */
+function rr(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.arcTo(x+w, y, x+w, y+h, r);
+  ctx.arcTo(x+w, y+h, x, y+h, r);
+  ctx.arcTo(x, y+h, x, y, r);
+  ctx.arcTo(x, y, x+w, y, r);
+  ctx.closePath();
+}
+function circle(x, y, r){ ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill(); }
+function fitFont(text, maxW, startPx, weight){
+  let px = Math.floor(startPx);
+  while(px > 8){
+    ctx.font = `${weight} ${px}px ${FONT}`;
+    if(ctx.measureText(text).width <= maxW) break;
+    px--;
+  }
+  return px;
+}
+
+/* ---- 写字楼格子装饰 ---- */
+function drawWallTile(px, py, s){
+  ctx.fillStyle = '#2b303b'; ctx.fillRect(px, py, s+0.5, s+0.5);
+  ctx.fillStyle = '#3d4452'; ctx.fillRect(px, py, s+0.5, s*0.22);
+  ctx.fillStyle = '#20242c'; ctx.fillRect(px, py+s*0.86, s+0.5, s*0.14);
+}
+function drawDesk(px, py, s, o){
+  ctx.fillStyle = '#6e5238'; rr(px+1, py+1, s-2, s-2, s*0.08); ctx.fill();
+  ctx.fillStyle = '#8a6a46'; rr(px+2.5, py+2.5, s-5, s-5, s*0.06); ctx.fill();
+  ctx.save();
+  ctx.translate(px+s/2, py+s/2); ctx.rotate(o*Math.PI/2);
+  ctx.fillStyle = '#20242c'; ctx.fillRect(-s*0.22, -s*0.44, s*0.44, s*0.28);
+  ctx.fillStyle = '#9fd8ff'; ctx.fillRect(-s*0.17, -s*0.39, s*0.34, s*0.18);
+  ctx.fillStyle = '#d7dce6'; ctx.fillRect(-s*0.26, s*0.08, s*0.52, s*0.09);
+  ctx.fillStyle = '#c94f4f'; circle(s*0.32, s*0.3, s*0.06); // 咖啡杯
+  ctx.restore();
+}
+function drawCabinet(px, py, s){
+  ctx.fillStyle = '#566078'; rr(px+2, py+2, s-4, s-4, 3); ctx.fill();
+  ctx.strokeStyle = '#39415a'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(px+3, py+s/2); ctx.lineTo(px+s-3, py+s/2); ctx.stroke();
+  ctx.fillStyle = '#c8cfdd';
+  ctx.fillRect(px+s*0.38, py+s*0.26, s*0.24, 2);
+  ctx.fillRect(px+s*0.38, py+s*0.72, s*0.24, 2);
+}
+function drawPlant(px, py, s){
+  ctx.fillStyle = '#8a4b2a'; circle(px+s/2, py+s*0.62, s*0.2);
+  ctx.fillStyle = '#3f9d4e';
+  circle(px+s*0.38, py+s*0.44, s*0.16);
+  circle(px+s*0.62, py+s*0.46, s*0.15);
+  circle(px+s*0.5, py+s*0.28, s*0.17);
+}
+function drawPantryWall(px, py, s, kind){
+  drawWallTile(px, py, s);
+  if(kind === 0){ // 冰箱
+    ctx.fillStyle = '#d7dce6'; rr(px+s*0.14, py+s*0.06, s*0.72, s*0.88, 3); ctx.fill();
+    ctx.strokeStyle = '#9aa2b2'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(px+s*0.14, py+s*0.42); ctx.lineTo(px+s*0.86, py+s*0.42); ctx.stroke();
+    ctx.fillStyle = '#9aa2b2';
+    ctx.fillRect(px+s*0.68, py+s*0.16, s*0.07, s*0.16);
+    ctx.fillRect(px+s*0.68, py+s*0.52, s*0.07, s*0.22);
+  }else{ // 咖啡机
+    ctx.fillStyle = '#2c313c'; rr(px+s*0.2, py+s*0.18, s*0.6, s*0.64, 3); ctx.fill();
+    ctx.fillStyle = '#454e61'; rr(px+s*0.28, py+s*0.28, s*0.44, s*0.3, 2); ctx.fill();
+    ctx.fillStyle = '#ff9d2e'; circle(px+s*0.68, py+s*0.68, s*0.05);
+    ctx.fillStyle = '#d7dce6'; ctx.fillRect(px+s*0.36, py+s*0.62, s*0.12, s*0.14);
+  }
+}
+// 顶视人物
+function drawAgent(x, y, s, shirt, dir, label, pill){
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath(); ctx.ellipse(x, y+s*0.3, s*0.3, s*0.12, 0, 0, 6.283); ctx.fill();
+  ctx.fillStyle = shirt; circle(x, y, s*0.34);
+  const hx = x + Math.cos(dir)*s*0.06, hy = y + Math.sin(dir)*s*0.06;
+  ctx.fillStyle = '#f2c89b'; circle(hx, hy, s*0.2);
+  ctx.fillStyle = '#33291f';
+  ctx.beginPath(); ctx.arc(hx, hy, s*0.2, dir+Math.PI-1.35, dir+Math.PI+1.35); ctx.fill();
+  if(label){
+    ctx.font = `bold ${Math.max(9, s*0.32)}px ${FONT}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const w = ctx.measureText(label).width + 8;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; rr(x-w/2, y-s*0.62-9, w, 14, 7); ctx.fill();
+    ctx.fillStyle = pill; ctx.fillText(label, x, y-s*0.62-1.5);
+  }
+}
+function drawDonut(x, y, s){
+  ctx.fillStyle = '#e8a34c'; circle(x, y, s);
+  ctx.fillStyle = '#e06a9a';
+  ctx.beginPath(); ctx.arc(x, y, s*0.78, 0, 6.283); ctx.fill();
+  ctx.fillStyle = '#20242e'; circle(x, y, s*0.34);
+  ctx.fillStyle = '#fff';
+  for(const [ax, ay] of [[-0.4,-0.3],[0.35,-0.4],[0.45,0.25],[-0.35,0.4],[0,-0.55]])
+    ctx.fillRect(x+ax*s-1, y+ay*s-1, 2.5, 2.5);
+}
+
+/* ================= 游戏画面 ================= */
+function drawGame(){
+  const hud = Math.max(44, Math.min(60, H*0.065));
+  const tile = Math.min(W/COLS, (H-hud)/ROWS);
+  const ox = (W - tile*COLS)/2, oy = hud + (H-hud - tile*ROWS)/2;
+  const X = v => ox + v*tile, Y = v => oy + v*tile;
+
+  // 地板
+  for(let r=0; r<ROWS; r++) for(let c=0; c<COLS; c++){
+    if(grid[r][c]) continue;
+    const pantry = (c >= COLS-3 && r <= 2);
+    ctx.fillStyle = pantry ? ((r+c)%2 ? '#39543f' : '#334c39')
+                           : ((r+c)%2 ? '#242a35' : '#20252f');
+    ctx.fillRect(X(c), Y(r), tile+0.5, tile+0.5);
+    ctx.fillStyle = pantry ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.18)';
+    ctx.fillRect(X(c), Y(r), tile+0.5, 1);
+    ctx.fillRect(X(c), Y(r), 1, tile+0.5);
+  }
+  // 视线扇形（渐变，墙体之后覆盖）
+  for(const g of guards){
+    const gx = X(g.x), gy = Y(g.y), R = VRANGE*tile;
+    const grad = ctx.createRadialGradient(gx, gy, tile*0.3, gx, gy, R);
+    grad.addColorStop(0, 'rgba(255,215,90,0.4)');
+    grad.addColorStop(1, 'rgba(255,215,90,0.03)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(gx, gy);
+    ctx.arc(gx, gy, R, g.ang-VHALF, g.ang+VHALF);
+    ctx.closePath(); ctx.fill();
+  }
+  // 墙体与工位装饰
+  for(let r=0; r<ROWS; r++) for(let c=0; c<COLS; c++){
+    if(!grid[r][c]) continue;
+    const px = X(c), py = Y(r);
+    const border = (r===0 || c===0 || r===ROWS-1 || c===COLS-1);
+    if(border){
+      if(r===0 && c>=COLS-3 && c<COLS-1) drawPantryWall(px, py, tile, c-(COLS-3));
+      else drawWallTile(px, py, tile);
+    }else{
+      const d = decor(r, c);
+      if(d.t === 'desk') drawDesk(px, py, tile, d.o);
+      else if(d.t === 'cab') drawCabinet(px, py, tile);
+      else drawPlant(px, py, tile);
+    }
+  }
+  // 茶水区：标签 + 餐桌 + 零食
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.font = `bold ${fitFont(T.pantry, tile*2.8, Math.max(10, tile*0.42), 'bold')}px ${FONT}`;
+  ctx.fillText(T.pantry, X(COLS-1.5), Y(2.75));
+  ctx.fillStyle = '#7a5c36'; circle(X(snack.x), Y(snack.y), tile*0.62);
+  ctx.fillStyle = '#a37c48'; circle(X(snack.x), Y(snack.y), tile*0.52);
+  const pulse = 1 + 0.12*Math.sin(t*5);
+  ctx.fillStyle = 'rgba(255,190,80,0.28)';
+  circle(X(snack.x), Y(snack.y), tile*0.5*pulse);
+  drawDonut(X(snack.x), Y(snack.y), tile*0.26);
+
+  // 正编员工（守卫，蓝色）
+  for(const g of guards)
+    drawAgent(X(g.x), Y(g.y), tile, '#3d8bff', g.ang, T.guardTag, '#8fc2ff');
+  // 玩家（外包员工，绿色）
+  drawAgent(X(player.x), Y(player.y), tile, '#2fb457', player.dir, T.playerTag, '#8ce8a4');
+
+  // HUD
+  ctx.fillStyle = 'rgba(10,12,18,0.92)'; ctx.fillRect(0, 0, W, hud);
+  const lvlTxt = T.levelLabel(level);
+  const lvlFs = Math.max(12, hud*0.28);
+  ctx.font = `bold ${lvlFs}px ${FONT}`;
+  const pillW = Math.max(64, ctx.measureText(lvlTxt).width + 22);
+  ctx.fillStyle = '#f5d76e'; rr(10, hud/2-13, pillW, 26, 13); ctx.fill();
+  ctx.fillStyle = '#1a1d26'; ctx.textAlign = 'center';
+  ctx.fillText(lvlTxt, 10 + pillW/2, hud/2+1);
+  const goalX = 10 + pillW + 10;
+  const goalFs = fitFont(T.hudGoal, W - goalX - 46, Math.max(12, hud*0.26), '');
+  ctx.fillStyle = '#dfe6f2'; ctx.textAlign = 'left';
+  ctx.font = `${goalFs}px ${FONT}`;
+  ctx.fillText(T.hudGoal, goalX, hud/2+1);
+  drawDonut(W-30, hud/2, 10);
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(0, hud, W, 2);
+
+  // 摇杆：触摸设备显示常驻提示圈
+  if(IS_TOUCH && !joy){
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(70, H-70, 42, 0, 6.283); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.font = `11px ${FONT}`; ctx.textAlign = 'center';
+    ctx.fillText(T.dragHint, 70, H-70);
+  }
+  if(joy){
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(joy.sx, joy.sy, 46, 0, 6.283); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    circle(joy.sx+joy.dx, joy.sy+joy.dy, 20);
+  }
+}
+
+/* ================= 结算画面 ================= */
+function drawEnd(win){
+  const now = performance.now()/1000, ms = Math.min(W, H);
+  ctx.fillStyle = win ? 'rgba(8,38,20,0.88)' : 'rgba(42,8,8,0.9)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  if(win){
+    drawDonut(W/2, H*0.3, ms*0.07);
+    ctx.fillStyle = '#7dffa8';
+    ctx.font = `bold ${fitFont(T.winTitle, W*0.92, ms*0.085, 'bold')}px ${FONT}`;
+    ctx.fillText(T.winTitle, W/2, H*0.46);
+    ctx.fillStyle = '#dfe6f2';
+    ctx.font = `${fitFont(T.winSub, W*0.92, ms*0.04, '')}px ${FONT}`;
+    ctx.fillText(T.winSub, W/2, H*0.56);
+  }else{
+    ctx.save();
+    ctx.translate(W/2, H*0.38); ctx.rotate(-0.1);
+    ctx.strokeStyle = '#ff5a4d'; ctx.lineWidth = 4;
+    rr(-ms*0.42, -ms*0.12, ms*0.84, ms*0.24, 10); ctx.stroke();
+    ctx.fillStyle = '#ff5a4d';
+    ctx.font = `bold ${fitFont(T.firedTitle, ms*0.76, ms*0.085, 'bold')}px ${FONT}`;
+    ctx.fillText(T.firedTitle, 0, 2);
+    ctx.restore();
+    ctx.fillStyle = '#dfe6f2';
+    ctx.font = `${fitFont(T.firedSub, W*0.92, ms*0.04, '')}px ${FONT}`;
+    ctx.fillText(T.firedSub, W/2, H*0.56);
+  }
+  ctx.fillStyle = `rgba(255,255,255,${0.55 + 0.45*Math.sin(now*4)})`;
+  const endHint = win ? T.nextHint : T.retryHint;
+  ctx.font = `bold ${fitFont(endHint, W*0.92, ms*0.042, 'bold')}px ${FONT}`;
+  ctx.fillText(endHint, W/2, H*0.68);
+}
+
+/* ================= 开场（电梯） ================= */
+function drawSidePerson(x, feetY, h, shirt, tie, mood, backpack){
+  ctx.fillStyle = '#1a1d24';
+  rr(x-h*0.14, feetY-h*0.05, h*0.12, h*0.05, 2); ctx.fill();
+  rr(x+h*0.02, feetY-h*0.05, h*0.12, h*0.05, 2); ctx.fill();
+  ctx.fillStyle = '#2c3140';
+  rr(x-h*0.13, feetY-h*0.32, h*0.1, h*0.28, h*0.03); ctx.fill();
+  rr(x+h*0.03, feetY-h*0.32, h*0.1, h*0.28, h*0.03); ctx.fill();
+  if(backpack){
+    ctx.fillStyle = '#237a42';
+    rr(x-h*0.3, feetY-h*0.66, h*0.14, h*0.3, h*0.05); ctx.fill();
+  }
+  ctx.fillStyle = shirt;
+  rr(x-h*0.18, feetY-h*0.72, h*0.36, h*0.44, h*0.08); ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  rr(x+h*0.08, feetY-h*0.7, h*0.09, h*0.36, h*0.04); ctx.fill();
+  if(tie){
+    ctx.fillStyle = '#28303f';
+    ctx.beginPath();
+    ctx.moveTo(x, feetY-h*0.68); ctx.lineTo(x-h*0.05, feetY-h*0.52);
+    ctx.lineTo(x, feetY-h*0.3); ctx.lineTo(x+h*0.05, feetY-h*0.52);
+    ctx.closePath(); ctx.fill();
+  }
+  const hy = feetY - h*0.86;
+  ctx.fillStyle = '#f2c89b'; circle(x, hy, h*0.14);
+  ctx.fillStyle = '#33291f';
+  ctx.beginPath(); ctx.arc(x, hy-h*0.02, h*0.14, Math.PI*0.95, Math.PI*2.05); ctx.fill();
+  ctx.fillStyle = '#222';
+  if(mood === 'annoyed'){
+    ctx.save(); ctx.translate(x+h*0.055, hy-h*0.02); ctx.rotate(0.35);
+    ctx.fillRect(-h*0.035, -h*0.008, h*0.07, h*0.016); ctx.restore();
+    ctx.fillRect(x+h*0.03, hy+h*0.05, h*0.06, h*0.012);
+  }else{
+    circle(x+h*0.05, hy, h*0.014);
+    ctx.fillRect(x+h*0.03, hy+h*0.055, h*0.05, h*0.01);
+  }
+}
+function keycap(x, y, w, h, txt, fs){
+  ctx.fillStyle = '#2c3444'; rr(x, y, w, h, 4); ctx.fill();
+  ctx.strokeStyle = '#4a5568'; ctx.lineWidth = 1; rr(x, y, w, h, 4); ctx.stroke();
+  ctx.fillStyle = '#dfe6f2'; ctx.font = `${fs}px ${FONT}`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(txt, x+w/2, y+h/2+1);
+}
+function drawIntro(){
+  const now = performance.now()/1000;
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#171b25'); g.addColorStop(1, '#0b0d12');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  const fs  = Math.max(12, Math.min(17, W*0.012 + 8));
+  const lh  = Math.max(21, Math.min(32, H*0.036));
+  const setF = (px, w) => { ctx.font = `${w} ${px}px ${FONT}`; };
+
+  // 标题
+  const titleSize = fitFont(T.title, W*0.9, Math.min(W*0.075, 64), 'bold');
+  const titleH = titleSize*1.75;
+  // 卡片与提示
+  const cardW = Math.min(W*0.92, 540), cardH = lh*6.05;
+  const cardX = W/2 - cardW/2;
+  const hintPad = Math.max(16, H*0.028);
+  // 电梯：按屏幕整体缩放
+  const cw = Math.min(W*0.78, H*0.7, 620);
+  const gaps = 16 + 26 + lh*0.85 + hintPad;
+  const ch = Math.max(140, Math.min(H*0.46, H - titleH - gaps - cardH - 20));
+  const total = titleH + 16 + ch + 26 + cardH + lh*0.85 + hintPad;
+  const topPad = Math.max(10, (H - total)/2);
+  const titleY = topPad + titleSize/2;
+  const cy = titleY + titleSize/2 + 16;
+  const cardY = cy + ch + 26;
+  const hintY = cardY + cardH + lh*0.85;
+  const cx = W/2 - cw/2;
+  const compact = ch < 190;   // 矮屏精简模式
+
+  ctx.fillStyle = '#f5d76e';
+  ctx.font = `bold ${titleSize}px ${FONT}`;
+  ctx.fillText(T.title, W/2, titleY);
+  ctx.fillStyle = '#8fa0bd';
+  ctx.font = `${fitFont(T.subtitle, W*0.9, Math.max(9, Math.min(15, W*0.014)), '')}px ${FONT}`;
+  ctx.fillText(T.subtitle, W/2, titleY + titleSize*0.85);
+
+  // 电梯轿厢
+  ctx.fillStyle = '#6b7488'; rr(cx-14, cy-12, cw+28, ch+26, 6); ctx.fill();
+  ctx.fillStyle = '#454e61'; ctx.fillRect(cx, cy, cw, ch);
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 2;
+  for(let i=1; i<10; i++){
+    ctx.beginPath(); ctx.moveTo(cx+cw*i/10, cy+4); ctx.lineTo(cx+cw*i/10, cy+ch-4); ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(255,244,214,0.85)';
+  ctx.fillRect(cx+cw*0.2, cy+3, cw*0.6, 4);   // 顶灯
+  ctx.fillStyle = '#2a2f3b'; ctx.fillRect(cx, cy+ch-12, cw, 12);
+  ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(cx, cy+ch-12, cw, 3);
+
+  // 内心 OS 气泡（轿厢内上方，固定英语嘟囔）
+  const bw = Math.min(cw*0.94, 480), bh = compact ? 44 : 58;
+  const bx = W/2 - bw/2, by = cy + 12;
+  ctx.fillStyle = '#fff';
+  rr(bx, by, bw, bh, 12); ctx.fill();
+  const bfs = fitFont(T.quote1, bw-24,
+    Math.min(18, Math.max(12, W*0.02)), 'italic');
+  ctx.fillStyle = '#222';
+  ctx.font = `italic ${bfs}px ${FONT}`;
+  ctx.fillText(T.quote1, W/2, by+bh*0.36);
+  ctx.fillText(T.quote2, W/2, by+bh*0.72);
+
+  // 两人
+  const bob = Math.sin(now*2)*2;
+  const ph = Math.min(ch*0.6, H*0.32), feet = cy + ch - 22;
+  const outX = cx+cw*0.32, regX = cx+cw*0.68;
+  drawSidePerson(outX, feet, ph, '#2fb457', false, 'calm', true);
+  drawSidePerson(regX, feet+bob*0.3, ph, '#3d8bff', true, 'annoyed', false);
+  ctx.fillStyle = '#fff';
+  circle(cx+cw*0.62, by+bh+7+bob*0.3, 5);
+  circle(cx+cw*0.64, by+bh+18+bob*0.3, 7);
+  const nameFs = Math.max(11, ph*0.12);
+  ctx.fillStyle = '#cdd6e4';
+  ctx.font = `${fitFont(T.outName, cw*0.36, nameFs, '')}px ${FONT}`;
+  ctx.fillText(T.outName, outX, feet+16);
+  ctx.font = `${fitFont(T.regName, cw*0.36, nameFs, '')}px ${FONT}`;
+  ctx.fillText(T.regName, regX, feet+16);
+
+  // 楼层指示 + 按钮面板（矮屏省略）
+  if(!compact){
+    const py2 = by + bh + 28;
+    ctx.fillStyle = '#111'; rr(cx+cw-70, py2, 58, 22, 3); ctx.fill();
+    ctx.fillStyle = '#ff9d2e'; ctx.font = `bold 13px monospace`;
+    ctx.fillText('1F ▲', cx+cw-41, py2+12);
+    ctx.fillStyle = '#39415a'; rr(cx+12, py2-4, 17, 50, 3); ctx.fill();
+    ctx.fillStyle = '#20242c'; circle(cx+20.5, py2+9, 4.5);
+    ctx.fillStyle = '#ff9d2e'; circle(cx+20.5, py2+27, 4.5);
+    ctx.strokeStyle = 'rgba(255,157,46,0.5)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(cx+20.5, py2+27, 7, 0, 6.283); ctx.stroke();
+  }
+
+  // 操作指引卡片
+  ctx.fillStyle = 'rgba(22,26,35,0.92)'; rr(cardX, cardY, cardW, cardH, 12); ctx.fill();
+  ctx.strokeStyle = '#2c3444'; ctx.lineWidth = 1.5; rr(cardX, cardY, cardW, cardH, 12); ctx.stroke();
+  ctx.fillStyle = '#f5d76e'; ctx.font = `bold ${fs+1}px ${FONT}`;
+  ctx.fillText(T.howTo, W/2, cardY + lh*0.6);
+
+  const rowY = n => cardY + lh*(1.6 + n);
+  const ks = fs*1.55, gap = 5, labelW = 50;
+  const enterTxt = T.enterTxt, touchTxt = T.touchTxt;
+  const enterFs = fitFont(enterTxt, cardW-labelW-90, fs, '');
+  const touchFs = fitFont(touchTxt, cardW-labelW-90, fs, '');
+  setF(fs, ''); ctx.textAlign = 'left';
+  const rowW0 = labelW + 12 + 4*(ks+gap) + 10 + ctx.measureText(T.moveTxt).width;
+  setF(enterFs, '');
+  const rowW1 = labelW + 12 + ks*2 + 10 + ctx.measureText(enterTxt).width;
+  setF(touchFs, '');
+  const rowW2 = labelW + 12 + 30 + ctx.measureText(touchTxt).width;
+  const rowKx = w => cardX + (cardW - w)/2 + labelW + 12;
+
+  const arrows = ['↑','↓','←','→'];
+  const kx0 = rowKx(rowW0);
+  ctx.fillStyle = '#8fa0bd'; ctx.font = `${fs-1}px ${FONT}`; ctx.textAlign = 'right';
+  ctx.fillText(T.pcLabel, kx0-10, rowY(0));
+  ctx.textAlign = 'left';
+  for(let i=0;i<4;i++) keycap(kx0+i*(ks+gap), rowY(0)-ks/2, ks, ks, arrows[i], fs-1);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#dfe6f2'; ctx.font = `${fs}px ${FONT}`;
+  ctx.fillText(T.moveTxt, kx0+4*(ks+gap)+10, rowY(0));
+
+  const kx1 = rowKx(rowW1);
+  ctx.fillStyle = '#8fa0bd'; ctx.font = `${fs-1}px ${FONT}`; ctx.textAlign = 'right';
+  ctx.fillText(T.pcLabel, kx1-10, rowY(1));
+  ctx.textAlign = 'left';
+  keycap(kx1, rowY(1)-ks/2, ks*2, ks, 'Enter', fs-1);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#dfe6f2'; ctx.font = `${enterFs}px ${FONT}`;
+  ctx.fillText(enterTxt, kx1+ks*2+10, rowY(1));
+
+  const kx2 = rowKx(rowW2);
+  ctx.fillStyle = '#8fa0bd'; ctx.font = `${fs-1}px ${FONT}`; ctx.textAlign = 'right';
+  ctx.fillText(T.touchLabel, kx2-10, rowY(2));
+  ctx.textAlign = 'left';
+  ctx.strokeStyle = '#8fa0bd'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(kx2+8, rowY(2), 6, 0, 6.283); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(kx2+8, rowY(2)+6); ctx.lineTo(kx2+23, rowY(2)+6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(kx2+20, rowY(2)+3); ctx.lineTo(kx2+23, rowY(2)+6); ctx.lineTo(kx2+20, rowY(2)+9); ctx.stroke();
+  ctx.fillStyle = '#dfe6f2'; ctx.font = `${touchFs}px ${FONT}`;
+  ctx.fillText(touchTxt, kx2+32, rowY(2));
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#dfe6f2';
+  ctx.font = `${fitFont(T.goalTxt, cardW-24, fs, '')}px ${FONT}`;
+  ctx.fillText(T.goalTxt, W/2, rowY(3));
+  ctx.fillStyle = '#ff8a7d';
+  ctx.font = `${fitFont(T.firedWarn, cardW-24, fs, '')}px ${FONT}`;
+  ctx.fillText(T.firedWarn, W/2, rowY(4));
+
+  const hintTxt = IS_TOUCH ? T.startTouch : T.startPc;
+  ctx.fillStyle = `rgba(245,215,110,${0.55 + 0.45*Math.sin(now*4)})`;
+  ctx.font = `bold ${fitFont(hintTxt, W*0.9, fs+2, 'bold')}px ${FONT}`;
+  ctx.fillText(hintTxt, W/2, hintY);
+}
+
+function draw(){
+  ctx.clearRect(0, 0, W, H);
+  if(state === 'intro'){ drawIntro(); return; }
+  drawGame();
+  if(state === 'fired') drawEnd(false);
+  else if(state === 'win') drawEnd(true);
+}
+
+let last = performance.now();
+function loop(now){
+  const dt = Math.min((now-last)/1000, 0.05); last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
